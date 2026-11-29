@@ -30,7 +30,7 @@ device name / firmware in the header. A tab whose module the firmware does not
 advertise is disabled, except **Button mapping** (it explains that the firmware
 predates v4) and **Firmware** (its Full update needs no module).
 
-When the connected dongle needs the one-time [Full update](#full-update-web-serial)
+When the connected dongle needs the one-time [Full update](#full-update)
 — it runs firmware older than v4 (discovery lists no `espp.gamepad_map`
 module), or a v4+ image on the old partition table (device-config INFO flag
 bit5, `needs_full_flash`) — a banner at the top of the Device tab says so and
@@ -195,7 +195,7 @@ and falls back to the published ids `0x07` / `0x08`.
   **Abort update** stops after the in-flight chunk and discards the partial
   image.
 
-#### Full update (Web Serial)
+#### Full update
 
 An OTA update only replaces the app. Moving to firmware with a new flash
 layout needs one **Full update**: v3 → v4 is one (v4 adds the LittleFS
@@ -215,11 +215,26 @@ overlap it), and so are the button maps of a v4 dongle.
    *reboot into bootloader*) to restart into the ROM download mode. The WebUSB
    link drops; the ROM enumerates as an Espressif USB serial device
    (`303a:1001` USB-Serial-JTAG or `303a:0009` USB-OTG).
-2. **Select the bootloader port and flash** (a second click: picking a serial
-   port needs a user gesture): pick that port (the chooser only lists
-   Espressif `303a` devices). esptool-js writes every image (compressed),
+2. **Select the bootloader port and flash** (a second click: picking a port
+   needs a user gesture): pick that port (the chooser only lists Espressif
+   `303a` devices). esptool-js writes every image (compressed),
    verifies each one against the flash's MD5, then resets the chip with the
    RTC watchdog. The dongle comes back as itself and Auto-connect opens it.
+
+How the ROM's port is reached (the card's **Port** row):
+- **On a desktop**, it is a serial port (Web Serial).
+- **On Android**, it is a USB device through WebUSB. Android's Chrome has Web
+  Serial, but its chooser never lists USB serial ports, so the ROM's port
+  never showed up there, while the WebUSB chooser does list it.
+  `UsbSerialPort` (in the Full update block) is the part of a `SerialPort`
+  that esptool-js's Transport uses (`open` / `close`, `readable` /
+  `writable`, `setSignals`, `getInfo`), on the ROM's CDC-ACM interfaces. No
+  Android driver holds those.
+- **The desktops' serial drivers** do hold them, so WebUSB cannot claim them
+  there.
+
+When both ways exist, the card offers the other one ("Pick it as a USB device
+instead").
 
 A dongle that cannot reboot itself (no System module, or it does not answer):
 unplug it, hold its BOOT button while plugging it in, and use step 2 directly.
@@ -234,8 +249,8 @@ plus the `.bin` files beside it. Without a manifest (a page opened from
 `file://`, or nothing published yet) the card says so and offers one file
 picker per offset, prefilled `0x0` / `0x8000` / `0xf000` / `0x20000`: use
 `build/bootloader/bootloader.bin`, `build/partition_table/partition-table.bin`,
-`build/ota_data_initial.bin` and `build/esp-usb-ble-hid.bin`. Web Serial needs
-Chrome or Edge on a desktop; a page opened from `file://` cannot import the
+`build/ota_data_initial.bin` and `build/esp-usb-ble-hid.bin`. The Full update
+needs Chrome or Edge, on a desktop or Android. A page opened from `file://` cannot import the
 flasher module, so flash from the hosted page or serve `web/` over
 `http://localhost` (`python3 -m http.server` in `web/`).
 
@@ -275,8 +290,9 @@ codec ---`, a verbatim copy of the block in espp's
 `components/gamepad_map/web/gamepad_map_console.html`; re-sync by replacing it)
 and the Full update plan (between `// --- begin full update plan` and
 `// --- end full update plan ---`: manifest parsing, the local-file plan,
-partition table / image checks, MD5, the esptool-js read fix and the decision
-to offer the Full update). `test/dongle_console_test.js` checks both against
+partition table / image checks, MD5, the esptool-js read fix, the decision
+to offer the Full update, and the ROM's port: Web Serial or WebUSB, with
+`UsbSerialPort`, checked against a WebUSB stand-in). `test/dongle_console_test.js` checks both against
 byte vectors derived from the C++ headers (for the codec: the maps, the rumble
 options and `TEST_RUMBLE`, with espp's `RumbleOptions::apply()` parity table),
 plus the INFO `needs_full_flash` flag and that every inline script parses;
