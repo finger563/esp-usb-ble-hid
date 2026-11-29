@@ -4,7 +4,7 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>Dongle Console</title>
-  <meta name="description" content="Browser console for the ESP USB BLE HID gamepad dongle: device status and settings, per-controller button / axis mapping with live input and per-controller rumble options (off / strength / swap motors), firmware update (OTA, or a full flash over Web Serial) and crash-dump retrieval over WebUSB.">
+  <meta name="description" content="Browser console for the ESP USB BLE HID gamepad dongle: device status and settings, per-controller button / axis mapping with live input and per-controller rumble options (off / strength / swap motors), firmware update (OTA, or a full flash over Web Serial, or WebUSB on Android) and crash-dump retrieval over WebUSB.">
   <meta name="color-scheme" content="light dark">
   <style>
     /* ------------------------------------------------------------------
@@ -654,7 +654,7 @@
       <div id="gmMissing" class="card wide callout" hidden>
         <div class="card-head"><h2>Button mapping needs firmware v4</h2></div>
         <p>This dongle's firmware does not offer button mapping (it advertises no <code>espp.gamepad_map</code> module): it is older than v4, and applies the fixed stick / button options on the Settings tab instead.
-          v4 decodes any BLE gamepad and remaps its buttons and axes per controller type. It also changes the dongle's flash layout, so moving to it takes one <b>Full update</b> over Web Serial (an OTA update cannot change the partition table); paired controllers and settings are kept.</p>
+          v4 decodes any BLE gamepad and remaps its buttons and axes per controller type. It also changes the dongle's flash layout, so moving to it takes one <b>Full update</b> (an OTA update cannot change the partition table); paired controllers and settings are kept.</p>
         <div class="actions"><button id="gmGotoFull" class="primary" type="button">Open Full update</button></div>
       </div>
       <div id="gmNeedsFlash" class="card wide callout" hidden>
@@ -872,15 +872,16 @@
 
       <div id="fullCard" class="card wide">
         <div class="card-head">
-          <h2>Full update (Web Serial)</h2>
+          <h2>Full update</h2>
           <span id="fullChecked" class="muted small-text"></span>
           <button id="fullCheckBtn" class="small" type="button" title="Read firmware/latest/manifest.json next to this page again">Check published firmware</button>
         </div>
-        <p class="muted small-text" style="margin: 0 0 10px;">Writes the latest release's bootloader, partition table, OTA data and app at their flash offsets through the ESP32-S3's ROM download mode, with esptool-js over Web Serial. A dongle needs it once to move to firmware with a new flash layout (v3 → v4 adds the button-map storage): an OTA update can only replace the app. The chip is not erased: NVS keeps the paired controllers and the settings. Chrome / Edge only (Web Serial).</p>
+        <p class="muted small-text" style="margin: 0 0 10px;">Writes the latest release's bootloader, partition table, OTA data and app at their flash offsets through the ESP32-S3's ROM download mode, with esptool-js. A dongle needs it once to move to firmware with a new flash layout (v3 → v4 adds the button-map storage): an OTA update can only replace the app. The chip is not erased: NVS keeps the paired controllers and the settings. Chrome / Edge: on a desktop the ROM's port is a serial port (Web Serial), on Android a USB device (WebUSB).</p>
         <dl class="kv">
           <dt>Needed</dt><dd id="fullNeeded">connect the dongle to check</dd>
           <dt>Published</dt><dd id="fullOffered">not checked yet</dd>
           <dt>Images</dt><dd id="fullFiles" class="mono">—</dd>
+          <dt>Port</dt><dd id="fullVia">—</dd>
         </dl>
         <div id="fullLocal" hidden>
           <p class="small-text muted" style="margin: 10px 0 0;">No published firmware here (the page was opened from a file, or nothing is published next to it). Pick the images of a release or a local build instead: <code>build/bootloader/bootloader.bin</code>, <code>build/partition_table/partition-table.bin</code>, <code>build/ota_data_initial.bin</code>, <code>build/esp-usb-ble-hid.bin</code>.</p>
@@ -888,11 +889,12 @@
         </div>
         <ol class="steps">
           <li id="fullStep1">Reboot the dongle into its ROM download mode: the console asks it to (the USB link drops). A dongle that does not answer: hold its BOOT button while plugging it in.</li>
-          <li id="fullStep2">Pick the ROM's serial port (Espressif, 303a:1001 “USB JTAG/serial debug unit” or 303a:0009) and flash; the dongle restarts into the new firmware and the console reconnects to it.</li>
+          <li id="fullStep2">Pick the ROM's port (Espressif, 303a:1001 “USB JTAG/serial debug unit” or 303a:0009) and flash; the dongle restarts into the new firmware and the console reconnects to it.</li>
         </ol>
         <div class="actions">
           <button id="fullStartBtn" class="primary" type="button" disabled>Full update</button>
           <button id="fullPortBtn" type="button" disabled>Select the bootloader port and flash</button>
+          <button id="fullViaBtn" type="button" hidden></button>
         </div>
         <div id="fullConfirm" class="confirm-slot"></div>
         <div class="progress"><div id="fullFill" class="progress-fill"></div></div>
@@ -2063,7 +2065,7 @@
     // --- end gamepad map codec ---
 
     // --- begin full update plan (pure: no DOM; see web/test/dongle_console_test.js) ---
-    // The Full update writes the published release images over Web Serial with
+    // The Full update writes the published release images through the ROM with
     // esptool-js: the one way to change the partition table, which an OTA update
     // cannot (v3 -> v4 adds the button-map storage). The images are published
     // next to this page (same origin) under firmware/latest/:
@@ -2280,7 +2282,7 @@
       if (info && info.needsFullFlash)
         return { code: "needs_full_flash", text: "This dongle runs v4+ firmware on its old flash layout (it was updated over USB, which cannot change the partition table), so its button maps are not saved. One Full update adds their storage." };
       if (hasGamepadMapModule(discovery) === false)
-        return { code: "no_gamepad_map", text: "This dongle runs firmware older than v4 (no button mapping). v4 changes the flash layout, so moving to it takes one Full update over Web Serial; an OTA update cannot do it." };
+        return { code: "no_gamepad_map", text: "This dongle runs firmware older than v4 (no button mapping). v4 changes the flash layout, so moving to it takes one Full update; an OTA update cannot do it." };
       return null;
     }
     // esptool-js 0.5.7's Transport.readLoop races reader.read() against a
@@ -2314,6 +2316,140 @@
         } finally { this.buffer = new Uint8Array(0); }
       };
     }
+    // The port the ROM is reached on. Android's Chrome has Web Serial without
+    // USB serial ports in it, so its chooser never lists the ROM's port, while
+    // WebUSB's lists it: there the ROM is opened as a USB device (CDC-ACM,
+    // which Android has no driver holding). The desktops' serial drivers hold
+    // CDC-ACM interfaces, so WebUSB cannot claim them there: Web Serial it is.
+    // nav: the page's navigator (passed in: this block has no page state).
+    function romOverUsb(nav) {
+      if (!nav) return false;
+      const android = (nav.userAgentData && nav.userAgentData.platform === "Android") || /\bAndroid\b/i.test(nav.userAgent || "");
+      const serial = !!nav.serial && typeof nav.serial.requestPort === "function";
+      const usb = !!nav.usb && typeof nav.usb.requestDevice === "function";
+      return usb && (android || !serial);
+    }
+    // How this browser reaches the ROM: "usb" (WebUSB), "serial" (Web Serial) or null (it cannot).
+    function romTransport(nav) {
+      if (romOverUsb(nav)) return "usb";
+      if (nav && nav.serial && typeof nav.serial.requestPort === "function") return "serial";
+      return null;
+    }
+    // The part of Web Serial's SerialPort that esptool-js's Transport uses
+    // (open / close, readable / writable, setSignals, getInfo), on a USB
+    // CDC-ACM device opened through WebUSB: the ROM's USB-Serial-JTAG (or
+    // USB-OTG) port. As with a SerialPort, `readable` is a new stream after the
+    // last one was cancelled, and a read in flight when it was is kept for the
+    // next one (one transferIn at a time).
+    const CDC_SET_LINE_CODING = 0x20, CDC_SET_CONTROL_LINE_STATE = 0x22;
+    class UsbSerialPort {
+      constructor(device) {
+        this.device = device;
+        this.opened = false;
+        this.ctrlIface = 0; this.dataIface = 0; this.epIn = null; this.epOut = null;
+        this.dtr = false; this.rts = false;
+        this._readable = null; this._writable = null;
+        this.inflight = null; this.leftover = null;
+      }
+      getInfo() { return { usbVendorId: this.device.vendorId, usbProductId: this.device.productId }; }
+      async open(options) {
+        const { baudRate = 115200, dataBits = 8, stopBits = 1, parity = "none" } = options || {};
+        if (this.opened) throw new Error("the port is already open");
+        const d = this.device;
+        await d.open();
+        try {
+          if (d.configuration === null) await d.selectConfiguration(1);
+          const alt = (i) => i.alternate || i.alternates[0];
+          const ifs = d.configuration.interfaces;
+          const ctrl = ifs.find((i) => alt(i).interfaceClass === 0x02 && alt(i).interfaceSubclass === 0x02);
+          const bulk = (i, dir) => alt(i).endpoints.find((e) => e.type === "bulk" && e.direction === dir);
+          const data = ifs.find((i) => alt(i).interfaceClass === 0x0a && bulk(i, "in") && bulk(i, "out"));
+          if (!data) throw new Error("the device has no USB serial (CDC-ACM) interface");
+          this.dataIface = data.interfaceNumber;
+          this.ctrlIface = ctrl ? ctrl.interfaceNumber : data.interfaceNumber;
+          try {
+            if (ctrl) await d.claimInterface(ctrl.interfaceNumber);
+            await d.claimInterface(data.interfaceNumber);
+          } catch (e) {
+            throw new Error("its serial interface is taken (by the system's serial driver, or another program): " + ((e && e.message) || e));
+          }
+          this.epIn = bulk(data, "in"); this.epOut = bulk(data, "out");
+          const lc = new Uint8Array(7), v = new DataView(lc.buffer);
+          v.setUint32(0, baudRate, true);
+          lc[4] = stopBits === 2 ? 2 : 0;
+          lc[5] = ({ none: 0, odd: 1, even: 2 })[parity] || 0;
+          lc[6] = dataBits || 8;
+          // (the USB ports ignore the line coding: a stall here is not an error)
+          try { await d.controlTransferOut({ requestType: "class", recipient: "interface", request: CDC_SET_LINE_CODING, value: 0, index: this.ctrlIface }, lc); } catch (_) {}
+          this.opened = true;
+        } catch (e) {
+          try { await d.close(); } catch (_) {}
+          throw e;
+        }
+      }
+      get readable() {
+        if (!this.opened) return null;
+        if (!this._readable) {
+          const stream = new ReadableStream({
+            pull: async (controller) => {
+              for (;;) {
+                if (this._readable !== stream) return;
+                let bytes;
+                try { bytes = await this._read(); }
+                catch (e) { if (this._readable === stream) { this._readable = null; try { controller.error(e); } catch (_) {} } return; }
+                if (this._readable !== stream) { if (bytes && bytes.length) this.leftover = bytes; return; }
+                if (bytes && bytes.length) { controller.enqueue(bytes); return; }
+              }
+            },
+            cancel: () => { if (this._readable === stream) this._readable = null; },
+          }, { highWaterMark: 0 });
+          this._readable = stream;
+        }
+        return this._readable;
+      }
+      async _read() {
+        if (this.leftover) { const b = this.leftover; this.leftover = null; return b; }
+        if (!this.inflight) {
+          const size = Math.max(this.epIn.packetSize || 64, 64) * 64;
+          this.inflight = this.device.transferIn(this.epIn.endpointNumber, size).finally(() => { this.inflight = null; });
+        }
+        const r = await this.inflight;
+        if (r.status === "stall") { await this.device.clearHalt("in", this.epIn.endpointNumber); return null; }
+        if (!r.data || !r.data.byteLength) return null;
+        return new Uint8Array(r.data.buffer.slice(r.data.byteOffset, r.data.byteOffset + r.data.byteLength));
+      }
+      get writable() {
+        if (!this.opened) return null;
+        if (!this._writable) {
+          const stream = new WritableStream({
+            write: async (chunk) => {
+              const r = await this.device.transferOut(this.epOut.endpointNumber, chunk);
+              if (r.status === "stall") { await this.device.clearHalt("out", this.epOut.endpointNumber); throw new Error("the USB serial port stalled a write"); }
+            },
+            close: () => { if (this._writable === stream) this._writable = null; },
+            abort: () => { if (this._writable === stream) this._writable = null; },
+          });
+          this._writable = stream;
+        }
+        return this._writable;
+      }
+      async setSignals(signals) {
+        const { dataTerminalReady, requestToSend } = signals || {};
+        if (!this.opened) throw new Error("the port is not open");
+        if (dataTerminalReady !== undefined) this.dtr = !!dataTerminalReady;
+        if (requestToSend !== undefined) this.rts = !!requestToSend;
+        await this.device.controlTransferOut({ requestType: "class", recipient: "interface", request: CDC_SET_CONTROL_LINE_STATE,
+                                               value: (this.dtr ? 1 : 0) | (this.rts ? 2 : 0), index: this.ctrlIface });
+      }
+      async close() {
+        if (!this.opened) return;
+        this.opened = false;
+        this._readable = null; this._writable = null; this.leftover = null;
+        const d = this.device;
+        for (const i of new Set([this.dataIface, this.ctrlIface])) { try { await d.releaseInterface(i); } catch (_) {} }
+        try { await d.close(); } catch (_) {}
+      }
+    }
     // --- end full update plan ---
 
     // Exported for node-side unit checks (harmless in the browser).
@@ -2329,7 +2465,7 @@
                           encodeGetMap, encodeSetMap, encodeEraseProfile, encodeSetStream, encodeTestRumble, decodeInfo, decodeMapReply,
                           decodeProfiles, decodeInput, validateMap, validateRumble, applyRumble, describeRumble, parseFlashManifest, flashFileUrls, buildLocalFlashPlan,
                           parsePartitionTable, checkFlashImages, md5Hex, bytesToBinaryString, binaryStringToBytes,
-                          describeRomPort, hasGamepadMapModule, fullUpdateReason, fixEsptoolReadTimeout };
+                          describeRomPort, hasGamepadMapModule, fullUpdateReason, fixEsptoolReadTimeout, romOverUsb, romTransport, UsbSerialPort };
     if (typeof module !== "undefined" && module.exports) module.exports = DongleProto;
   </script>
 
@@ -2378,7 +2514,7 @@
                            firmware: PROTOCOL.OTA, coredump: PROTOCOL.COREDUMP };
     // tabs that stay open without their module: Button mapping explains that the
     // firmware predates v4 and points to the Full update, which lives on the
-    // Firmware tab and needs no module at all (it flashes over Web Serial)
+    // Firmware tab and needs no module at all (it flashes through the ROM's download mode)
     const ALWAYS_OPEN_TABS = new Set(["mapping", "firmware"]);
     function tabModuleId(tab) { return resolveModuleId(discovered, TAB_PROTOCOL[tab], TAB_MODULE[tab]); }
     function deviceModuleId() { return resolveModuleId(discovered, PROTOCOL.DEVICE, MODULE.DEVICE); }
@@ -2526,7 +2662,7 @@
         b.classList.add(present ? "present" : "missing");
         b.disabled = !present && !ALWAYS_OPEN_TABS.has(b.dataset.tab);
         b.title = present ? "" : b.dataset.tab === "mapping" ? "This firmware has no button mapping (older than v4): see the Full update on the Firmware tab"
-                : b.dataset.tab === "firmware" ? "This firmware does not advertise OTA updates; the Full update (Web Serial) still works"
+                : b.dataset.tab === "firmware" ? "This firmware does not advertise OTA updates; the Full update still works"
                 : "This firmware does not advertise this tab's service (" + moduleLabel(id, b.dataset.tab) + ")";
       }
       const active = tabButtons.find((b) => b.dataset.tab === activeTab);
@@ -3337,7 +3473,7 @@
           const id = tabModuleId(tab);
           if (moduleAvailable(id)) continue;
           if (tab === "mapping") logLine("warn", "No button mapping on this firmware (" + moduleLabel(id, tab) + "): it is older than v4. Moving to v4 takes one Full update (Firmware tab).");
-          else if (tab === "firmware") logLine("warn", "This firmware does not advertise OTA updates (" + moduleLabel(id, tab) + "); the Firmware tab's Full update (Web Serial) still works.");
+          else if (tab === "firmware") logLine("warn", "This firmware does not advertise OTA updates (" + moduleLabel(id, tab) + "); the Firmware tab's Full update still works.");
           else logLine("warn", "The " + tab + " tab's service is not advertised by this firmware (" + moduleLabel(id, tab) + "); that tab is disabled.");
         }
       } catch (e) {
@@ -5410,14 +5546,15 @@
     })();
 
     // =====================================================================
-    // Firmware tab: Full update (esptool-js over Web Serial)
+    // Firmware tab: Full update (esptool-js, over Web Serial or WebUSB)
     // =====================================================================
     // Step 1 (one click): load the images (firmware/latest/ next to this page,
     // or local files), check them, then ask the dongle through the System
     // module to restart into the ESP32-S3 ROM download mode; the WebUSB link
     // drops and the ROM enumerates as an Espressif USB serial device.
-    // Step 2 (a second click: navigator.serial.requestPort() needs a user
-    // gesture, and the reboot dropped the WebUSB device): pick that port;
+    // Step 2 (a second click: choosing a port needs a user gesture, and the
+    // reboot dropped the WebUSB device): pick that port (with Web Serial, or on
+    // Android as a USB device through WebUSB: UsbSerialPort);
     // esptool-js writes every image at its offset (no chip erase: NVS keeps the
     // paired controllers and the settings), verifies each one by MD5, then
     // resets the chip into the new firmware, which Auto-connect opens again.
@@ -5426,10 +5563,19 @@
       const MANIFEST_RECHECK_MS = 5 * 60 * 1000;
       // the local-file fallback: one file input per offset (the layout of partitions.csv)
       const LOCAL_FILES = [["0x0", "bootloader.bin"], ["0x8000", "partition-table.bin"], ["0xf000", "ota_data_initial.bin"], ["0x20000", "esp-usb-ble-hid.bin"]];
-      const serialOk = typeof navigator !== "undefined" && !!navigator.serial && typeof navigator.serial.requestPort === "function";
+      // how the ROM's port is reached: "serial" (Web Serial), "usb" (WebUSB:
+      // Android) or null (this browser cannot); the card offers the other way too
+      let via = romTransport(typeof navigator !== "undefined" ? navigator : null);
+      const viaOther = () => {
+        const other = via === "usb" ? "serial" : "usb";
+        const ok = other === "usb" ? !!(navigator.usb && navigator.usb.requestDevice) : !!(navigator.serial && navigator.serial.requestPort);
+        return ok ? other : null;
+      };
+      const viaLabel = (v) => v === "usb" ? "USB device (WebUSB, as on Android)" : v === "serial" ? "serial port (Web Serial)" : "—";
+      const viaOtherLabel = () => viaOther() === "usb" ? "Pick it as a USB device instead" : "Pick it as a serial port instead";
       const E = {};
       for (const id of ["fullUpdateBanner", "fullUpdateBannerText", "fullUpdateBannerBtn", "fullUpdateBannerOffer", "fullCard", "fullChecked", "fullCheckBtn",
-                        "fullNeeded", "fullOffered", "fullFiles", "fullLocal", "fullLocalRows", "fullStep1", "fullStep2", "fullStartBtn", "fullPortBtn",
+                        "fullNeeded", "fullOffered", "fullFiles", "fullVia", "fullViaBtn", "fullLocal", "fullLocalRows", "fullStep1", "fullStep2", "fullStartBtn", "fullPortBtn",
                         "fullConfirm", "fullFill", "fullBytes", "fullPercent", "fullRate", "fullNote", "fullLog"])
         E[id] = document.getElementById(id);
 
@@ -5550,7 +5696,7 @@
 
       // ---- step 1: reboot into the ROM download mode ----
       async function start() {
-        if (!(state === "idle" || state === "awaitingPort") || !transport || busy || !serialOk) return;
+        if (!(state === "idle" || state === "awaitingPort") || !transport || busy || !via) return;
         E.fullLog.textContent = ""; E.fullLog.hidden = true;
         E.fullFill.className = "progress-fill"; E.fullFill.style.width = "0%"; E.fullPercent.textContent = "0%"; E.fullBytes.textContent = "—"; E.fullRate.textContent = "-";
         state = "preparing"; render();
@@ -5581,11 +5727,14 @@
 
       // ---- step 2: pick the ROM port and flash ----
       async function pickAndFlash() {
-        if (!serialOk || state === "flashing" || state === "preparing" || state === "rebooting") return;
+        if (!via || state === "flashing" || state === "preparing" || state === "rebooting") return;
         let port;
-        try { port = await navigator.serial.requestPort({ filters: [{ usbVendorId: ROM_USB_VID }] }); }   // first: the click's user activation
-        catch (e) {
-          if (e && e.name === "NotFoundError") note("warn", "No port picked. In download mode the dongle shows up as an Espressif serial port (303a:…); click again once it is listed.");
+        try {   // first: the click's user activation
+          port = via === "usb" ? new UsbSerialPort(await navigator.usb.requestDevice({ filters: [{ vendorId: ROM_USB_VID }] }))
+                               : await navigator.serial.requestPort({ filters: [{ usbVendorId: ROM_USB_VID }] });
+        } catch (e) {
+          if (e && e.name === "NotFoundError") note("warn", "No port picked. In download mode the dongle shows up as an Espressif USB device (303a:…); click again once it is listed." +
+                                                            (viaOther() ? " Not listed at all? Try “" + viaOtherLabel() + "”." : ""));
           else note("err", "Port selection failed: " + errText(e) + ".");
           return;
         }
@@ -5612,6 +5761,7 @@
           let tip = "";
           if (/sync|connect|timeout|download mode|wrong boot/i.test(msg)) tip = " Make sure you picked the dongle's Espressif ROM port and that it is in download mode: unplug it, hold BOOT while plugging it in, and try again.";
           else if (/md5|verif/i.test(msg)) tip = " The written data did not verify: try again (another USB port or cable can help).";
+          else if (/taken|claim/i.test(msg) && via === "usb" && viaOther()) tip = " This system's serial driver holds the port: use “" + viaOtherLabel() + "”.";
           note("err", "Full update failed: " + msg + "." + tip + " The dongle stays in download mode until it is reset or replugged, so the update can simply be retried.");
         } finally { render(); }
       }
@@ -5745,17 +5895,21 @@
         E.fullStep1.className = step1Done ? "done" : (state === "preparing" || state === "rebooting" || (state === "idle" && transport)) ? "current" : "";
         E.fullStep2.className = step1Done || (state === "idle" && !transport) ? "current" : "";
         E.fullStartBtn.textContent = state === "preparing" ? "Preparing…" : state === "rebooting" ? "Rebooting…" : "Full update";
-        E.fullStartBtn.disabled = !serialOk || !transport || busy || !(state === "idle" || state === "awaitingPort");
-        E.fullStartBtn.title = !serialOk ? "This browser has no Web Serial (use Chrome or Edge)" : !transport ? "Connect the dongle first (or put it into download mode and use the port button)" : "";
+        E.fullStartBtn.disabled = !via || !transport || busy || !(state === "idle" || state === "awaitingPort");
+        E.fullStartBtn.title = !via ? "This browser reaches no USB port (use Chrome or Edge, on a desktop or Android)" : !transport ? "Connect the dongle first (or put it into download mode and use the port button)" : "";
         E.fullStartBtn.classList.toggle("primary", state !== "awaitingPort");
         E.fullPortBtn.textContent = state === "flashing" ? "Flashing…" : "Select the bootloader port and flash";
-        E.fullPortBtn.disabled = !serialOk || state === "flashing" || state === "preparing" || state === "rebooting";
+        E.fullPortBtn.disabled = !via || state === "flashing" || state === "preparing" || state === "rebooting";
         E.fullPortBtn.classList.toggle("primary", state === "awaitingPort" || state === "flashing");
-        if (!serialOk && !E.fullNote.textContent) note("warn", "This browser has no Web Serial, which the Full update needs: use Chrome or Edge on a desktop.");
+        E.fullVia.textContent = via ? viaLabel(via) : "none: this browser reaches no USB port";
+        E.fullViaBtn.hidden = !via || !viaOther() || state === "flashing";
+        E.fullViaBtn.textContent = viaOther() ? viaOtherLabel() : "";
+        if (!via && !E.fullNote.textContent) note("warn", "This browser can reach no USB port, which the Full update needs: use Chrome or Edge, on a desktop (Web Serial) or Android (WebUSB).");
       }
 
       E.fullStartBtn.addEventListener("click", start);
       E.fullPortBtn.addEventListener("click", pickAndFlash);
+      E.fullViaBtn.addEventListener("click", () => { const o = viaOther(); if (o) { via = o; note("muted", ""); render(); } });
       E.fullCheckBtn.addEventListener("click", () => checkManifest(true));
       function open() {
         selectTab("firmware");

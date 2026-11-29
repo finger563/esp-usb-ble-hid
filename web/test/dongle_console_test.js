@@ -53,7 +53,7 @@ const G = new Function(block("    // --- begin gamepad map codec", "    // --- e
 const P = new Function(block("    // --- begin full update plan", "    // --- end full update plan ---") + `
   return { FULL_FLASH_CHIP, ROM_USB_VID, parseOffset, parseFlashManifest, flashFileUrls, buildLocalFlashPlan, parsePartitionTable,
            checkFlashImages, md5Hex, bytesToBinaryString, binaryStringToBytes, describeRomPort, hasGamepadMapModule,
-           fullUpdateReason, fixEsptoolReadTimeout };
+           fullUpdateReason, fixEsptoolReadTimeout, romOverUsb, romTransport, UsbSerialPort };
 `)();
 
 // Every inline script must parse, alone and together (classic scripts share
@@ -612,6 +612,98 @@ test("Settings: a SET_SETTINGS without the v3 stick / button keys is a valid par
   const back = D.decodeSettings(D.encodeSettings({ led_brightness: 50, led_connected_brightness: 25 }));
   assert.deepStrictEqual(back.values, { led_brightness: 50, led_connected_brightness: 25 });
   for (const k of D.LEGACY_MAP_KEYS) assert.ok(!(k in back.values));
+});
+
+// ---- the ROM's port: Web Serial, or WebUSB on Android (UsbSerialPort) ----
+test("Full update: the ROM's port is a USB device (WebUSB) on Android, a serial port on a desktop", () => {
+  const serial = { requestPort() {} }, usb = { requestDevice() {} };
+  // Android's Chrome has Web Serial but never lists USB serial ports in it
+  assert.strictEqual(P.romTransport({ userAgent: "Mozilla/5.0 (Linux; Android 15; Pixel 9) Chrome/141.0 Mobile", serial, usb }), "usb");
+  assert.strictEqual(P.romTransport({ userAgentData: { platform: "Android" }, userAgent: "", usb }), "usb");
+  assert.strictEqual(P.romTransport({ userAgent: "Mozilla/5.0 (Windows NT 10.0) Chrome/141.0", serial, usb }), "serial");
+  assert.strictEqual(P.romTransport({ userAgent: "Mozilla/5.0 (X11; Linux x86_64) Chrome/141.0", usb }), "usb", "no Web Serial: WebUSB");
+  assert.strictEqual(P.romTransport({ userAgent: "Mozilla/5.0 Firefox/140.0" }), null);
+  assert.strictEqual(P.romTransport(null), null);
+  assert.strictEqual(P.romOverUsb({ userAgent: "Mozilla/5.0 (Macintosh) Chrome/141.0", serial, usb }), false);
+});
+
+// a WebUSB USBDevice stand-in with the ROM's USB-Serial-JTAG interfaces (CDC-ACM + vendor JTAG)
+class RomUsbDevice {
+  constructor({ cdc = true, claimFails = false } = {}) {
+    this.vendorId = 0x303a; this.productId = 0x1001; this.configuration = null; this.calls = [];
+    this.cdc = cdc; this.claimFails = claimFails; this.incoming = []; this.waiting = null;
+    this.inflight = 0; this.maxInflight = 0; this.written = [];
+  }
+  async open() { this.calls.push("open"); }
+  async selectConfiguration(c) {
+    this.calls.push("config " + c);
+    const ep = (endpointNumber, direction, type) => ({ endpointNumber, direction, type, packetSize: 64 });
+    this.configuration = { interfaces: [
+      { interfaceNumber: 0, alternate: { interfaceClass: 2, interfaceSubclass: 2, endpoints: [ep(2, "in", "interrupt")] } },
+      ...(this.cdc ? [{ interfaceNumber: 1, alternate: { interfaceClass: 10, interfaceSubclass: 0, endpoints: [ep(1, "out", "bulk"), ep(2, "in", "bulk")] } }] : []),
+      { interfaceNumber: 2, alternate: { interfaceClass: 255, interfaceSubclass: 255, endpoints: [ep(3, "out", "bulk"), ep(3, "in", "bulk")] } },
+    ] };
+  }
+  async claimInterface(i) { if (this.claimFails) throw new Error("Unable to claim interface."); this.calls.push("claim " + i); }
+  async releaseInterface(i) { this.calls.push("release " + i); }
+  async controlTransferOut(setup, data) { this.calls.push("ctl 0x" + setup.request.toString(16) + " v" + setup.value + " i" + setup.index + (data ? " " + Array.from(data).join(",") : "")); return { status: "ok" }; }
+  async clearHalt() {}
+  feed(b) { this.incoming.push(Uint8Array.from(b)); const w = this.waiting; this.waiting = null; if (w) w(); }
+  async transferIn() {
+    this.inflight++; this.maxInflight = Math.max(this.maxInflight, this.inflight);
+    try {
+      while (!this.incoming.length) await new Promise((r) => (this.waiting = r));
+      const b = this.incoming.shift();
+      return { status: "ok", data: new DataView(b.buffer, b.byteOffset, b.byteLength) };
+    } finally { this.inflight--; }
+  }
+  async transferOut(ep, data) { this.written.push(Array.from(data)); return { status: "ok", bytesWritten: data.length }; }
+  async close() { this.calls.push("close"); }
+}
+
+test("Full update: UsbSerialPort is the SerialPort esptool-js's Transport uses, on WebUSB", async () => {
+  const d = new RomUsbDevice();
+  const port = new P.UsbSerialPort(d);
+  assert.deepStrictEqual(port.getInfo(), { usbVendorId: 0x303a, usbProductId: 0x1001 });
+  assert.strictEqual(port.readable, null, "not open yet");
+  await port.open({ baudRate: 115200 });
+  // CDC-ACM control + data interfaces claimed, 115200 8N1 line coding, no DTR / RTS change
+  assert.deepStrictEqual(d.calls, ["open", "config 1", "claim 0", "claim 1", "ctl 0x20 v0 i0 0,194,1,0,0,0,8"]);
+  const reader = port.readable.getReader();
+  d.feed([0xc0, 1, 8, 0xc0]);
+  assert.deepStrictEqual(Array.from((await reader.read()).value), [0xc0, 1, 8, 0xc0]);
+  const w = port.writable.getWriter();
+  await w.write(new Uint8Array([0xc0, 0, 8, 0xc0])); w.releaseLock();
+  assert.deepStrictEqual(d.written, [[0xc0, 0, 8, 0xc0]]);
+  // Transport.setDTR / setRTS: SET_CONTROL_LINE_STATE with both lines' state
+  await port.setSignals({ dataTerminalReady: true });
+  await port.setSignals({ requestToSend: true });
+  await port.setSignals({ dataTerminalReady: false });
+  assert.deepStrictEqual(d.calls.slice(-3), ["ctl 0x22 v1 i0", "ctl 0x22 v3 i0", "ctl 0x22 v2 i0"]);
+  // a read left in flight by a cancelled reader (Transport.disconnect): the
+  // next stream gets its bytes, and only one transferIn is ever in flight
+  const pendingRead = reader.read();
+  await new Promise((r) => setTimeout(r, 5));
+  await reader.cancel();
+  await pendingRead.catch(() => {});
+  assert.strictEqual(port.readable.locked, false, "a new stream, as a SerialPort's");
+  d.feed([9, 8]);
+  const r2 = port.readable.getReader();
+  assert.deepStrictEqual(Array.from((await r2.read()).value), [9, 8]);
+  assert.strictEqual(d.maxInflight, 1);
+  r2.releaseLock();
+  await port.close();
+  assert.deepStrictEqual(d.calls.slice(-3), ["release 1", "release 0", "close"]);
+  assert.strictEqual(port.readable, null);
+});
+
+test("Full update: UsbSerialPort refuses a device without CDC-ACM, or one the system holds", async () => {
+  const noCdc = new RomUsbDevice({ cdc: false });
+  await assert.rejects(new P.UsbSerialPort(noCdc).open(), /no USB serial/);
+  assert.strictEqual(noCdc.calls[noCdc.calls.length - 1], "close");
+  const held = new RomUsbDevice({ claimFails: true });
+  await assert.rejects(new P.UsbSerialPort(held).open(), /taken/);
+  assert.strictEqual(held.calls[held.calls.length - 1], "close");
 });
 
 Promise.all(pending).then(() => console.log("ALL PASS (" + passed + " groups)"), (e) => { console.error(e); process.exit(1); });
