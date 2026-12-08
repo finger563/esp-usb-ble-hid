@@ -35,7 +35,8 @@ jobs:
         path: '.'
         # the second command records the esptool version this build used, so
         # the packaging job packages the same one (its flash arguments follow it)
-        command: 'idf.py build && python -m esptool version | tail -1 > build/esptool_version.txt'
+        # the third saves the sizes the size delta step reports and records
+        command: 'idf.py build && python -m esptool version | tail -1 > build/esptool_version.txt && idf.py size --format json2 --output-file build/idf_size.json'
 
     - name: Upload Build Outputs
       uses: actions/upload-artifact@v4
@@ -63,12 +64,14 @@ jobs:
           build/flasher_args.json
           build/flash_args
 
+    # On every push to main and every release: record this commit's sizes, so
+    # pull requests (and the next release) use them as their base instead of
+    # building it. On a release, also add the size delta to the release notes.
+    # Informational: if the previous release has no recorded sizes, it is
+    # rebuilt with this workflow's IDF, which fails across an IDF bump.
     - name: Determine Size Delta
-      # only run this if the release is published. Informational: it rebuilds
-      # the previous tag with this workflow's IDF, which fails across an IDF bump.
-      if: ${{ github.event.release && github.event.action == 'published' }}
       continue-on-error: true
-      uses: esp-cpp/esp-idf-size-delta@v1
+      uses: esp-cpp/esp-idf-size-delta@feat/reuse-builds
       with:
         app_name: ${{ env.APP_NAME }}
         app_path: "."
@@ -77,6 +80,8 @@ jobs:
         idf_component_manager: ${{ env.IDF_COMPONENT_MANAGER }}
         flash_total_override: ${{ env.FLASH_TOTAL_OVERRIDE }}
         post_comment: 'false'
+        head_size_json: build/idf_size.json
+        record: true
 
   package:
     name: Package the binaries into an executables for Windows, MacOS, and Linux (Ubuntu)

@@ -24,13 +24,17 @@ jobs:
         esp_idf_version: ${{ env.IDF_VERSION }}
         target: ${{ env.IDF_TARGET }}
         path: '.'
+        # the second command saves the sizes the size delta step reports, so
+        # it does not build this commit again
+        command: 'idf.py build && idf.py size --format json2 --output-file build/idf_size.json'
 
-    # Informational: the delta step rebuilds the BASE ref with this workflow's
-    # IDF, so a base that predates an IDF bump (e.g. main on v5.5 vs v6.1 here)
-    # cannot build. The "Build main" step above is the correctness gate.
+    # Informational; the "Build main" step above is the correctness gate. The
+    # base's sizes come from main's build of the base commit (package_main.yml,
+    # record: true). Only when there is none is the base built, with this
+    # workflow's IDF, which fails for a base that predates an IDF bump.
     - name: Determine Size Delta
       continue-on-error: true
-      uses: esp-cpp/esp-idf-size-delta@v1
+      uses: esp-cpp/esp-idf-size-delta@feat/reuse-builds
       with:
         app_name: ${{ env.APP_NAME }}
         app_path: '.'
@@ -38,3 +42,4 @@ jobs:
         idf_version: ${{ env.IDF_VERSION }}
         idf_component_manager: ${{ env.IDF_COMPONENT_MANAGER }}
         flash_total_override: ${{ env.FLASH_TOTAL_OVERRIDE }}
+        head_size_json: build/idf_size.json
